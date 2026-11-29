@@ -164,7 +164,7 @@ mod tests {
             (0..768).map(|i| (i % 17) as f32 / 16.0).collect(),
         )
         .unwrap();
-        assert_eq!(psnr(&img, &img).unwrap(), 100.0);
+        assert!((psnr(&img, &img).unwrap() - 100.0).abs() < 1e-9);
         assert!((ssim(&img, &img).unwrap() - 1.0).abs() < 1e-4);
     }
 

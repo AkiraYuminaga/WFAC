@@ -735,7 +735,8 @@ mod tests {
             unsafe { wfac_quality(cbuf(&img), cbuf(&img), w, h, 3, &mut p, &mut s) },
             0
         );
-        assert_eq!(p, 100.0);
+        // Approximate: Miri deliberately perturbs log10 results by an ulp or so.
+        assert!((p - 100.0).abs() < 1e-9, "psnr {p}");
 
         for kind in 0..3 {
             let mut out = vec![0.0f32; 3 * n];
