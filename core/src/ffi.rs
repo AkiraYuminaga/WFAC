@@ -758,8 +758,10 @@ mod tests {
         let (w, h) = (4u32, 4u32);
         let bytes = [0u8; 3 * 16 * 4 + 8];
         let base = bytes.as_ptr();
-        // Pick an offset that is guaranteed not to be a multiple of 4.
-        let off = if (base as usize) % 4 == 1 { 2 } else { 1 };
+        // Pick an offset in 1..=2 such that base + off is NOT a multiple of 4
+        // (off = 1 would land on an aligned address when base % 4 == 3).
+        let off = if (base as usize) % 4 == 3 { 2 } else { 1 };
+        assert_ne!((base as usize + off) % 4, 0);
         let bad = WfacConstBuffer {
             ptr: base.wrapping_add(off).cast::<f32>(),
             len: 3 * 16,
