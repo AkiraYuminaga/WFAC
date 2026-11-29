@@ -1,0 +1,12 @@
+.vs/
+bin/
+obj/
+*.user
+*.suo
+
+# 課程提供的檔案，不上傳
+iImage_x64.dll
+iImage_x64.cs
+iType.cs
+iVision_x64.cs
+iVisionErr.cs
