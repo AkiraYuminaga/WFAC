@@ -13,7 +13,7 @@
 //!   texture (gradients cancel) gets a large weight and is smoothed away.
 //! * Weight map `I_W = T^μ` and fusion `I_global = I_W·I_CC + (1 − I_W)·I_G` (Eq. 10).
 
-use crate::error::{Result, WfacError};
+use crate::error::{in_range, Result, WfacError};
 use crate::filters::{forward_gradients, gaussian_blur};
 use crate::image::{clamp01, Image};
 
@@ -57,15 +57,15 @@ impl Default for GlobalContrastParams {
 impl GlobalContrastParams {
     /// Reject NaN / out-of-range values.
     pub fn validate(&self) -> Result<()> {
-        let pos = |v: f32| v.is_finite() && v > 0.0;
-        if pos(self.gamma)
-            && pos(self.mu)
-            && self.lambda.is_finite()
-            && self.lambda >= 0.0
-            && self.sigma.is_finite()
-            && self.sigma >= 0.0
-            && pos(self.epsilon)
-            && pos(self.cg_tolerance)
+        // Upper bounds keep `lambda · M / (|∇T| + ε) ≤ 100 / ε²` far below f32::MAX.
+        if in_range(self.gamma, 0.01, 10.0)
+            && in_range(self.mu, 0.01, 10.0)
+            && in_range(self.lambda, 0.0, 100.0)
+            && in_range(self.sigma, 0.0, 50.0)
+            && in_range(self.epsilon, 1e-4, 1.0)
+            && in_range(self.cg_tolerance, 1e-8, 1.0)
+            && self.irls_iterations <= 20
+            && self.cg_max_iterations <= 10_000
         {
             Ok(())
         } else {
@@ -171,10 +171,14 @@ fn conjugate_gradient(
         }
         a.apply(&p, &mut ap);
         let pap = dot(&p, &ap);
-        if pap <= 0.0 {
+        // A is SPD, so pap > 0 in exact arithmetic; stop instead of stepping with NaN/∞.
+        if !pap.is_finite() || pap <= 0.0 {
             return it;
         }
         let alpha = (rz / pap) as f32;
+        if !alpha.is_finite() {
+            return it;
+        }
         for i in 0..n {
             x[i] += alpha * p[i];
             r[i] -= alpha * ap[i];
@@ -183,7 +187,13 @@ fn conjugate_gradient(
             z[i] = r[i] * inv_diag[i];
         }
         let rz_new = dot(&r, &z);
+        if !rz_new.is_finite() {
+            return it + 1;
+        }
         let beta = (rz_new / rz.max(1e-30)) as f32;
+        if !beta.is_finite() {
+            return it + 1;
+        }
         rz = rz_new;
         for i in 0..n {
             p[i] = z[i] + beta * p[i];
@@ -222,6 +232,10 @@ pub fn estimate_illumination(
             .collect();
         let op = SmoothnessOperator { w, h, wx, wy };
         conjugate_gradient(&op, bright, &mut t, p.cg_max_iterations, p.cg_tolerance);
+    }
+    // Last line of defence: never let a numerical failure leak NaN into the output.
+    if t.iter().any(|v| !v.is_finite()) {
+        t = bright.to_vec();
     }
     for v in &mut t {
         *v = clamp01(*v);

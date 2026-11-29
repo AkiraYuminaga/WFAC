@@ -13,7 +13,7 @@
 //!   window mean (radius [`ColorTransferParams::attenuation_radius`]).
 
 use crate::color::{lab_reinhard_to_rgb, rgb_to_lab_reinhard};
-use crate::error::{Result, WfacError};
+use crate::error::{in_range, Result, WfacError};
 use crate::filters::{box_mean, gaussian_blur};
 use crate::image::{clamp01, Image};
 
@@ -41,10 +41,9 @@ impl Default for ColorTransferParams {
 impl ColorTransferParams {
     /// Reject NaN / non-positive values.
     pub fn validate(&self) -> Result<()> {
-        if self.tau.is_finite()
-            && self.tau > 0.0
-            && self.detail_sigma.is_finite()
-            && self.detail_sigma >= 0.0
+        if in_range(self.tau, 0.01, 10.0)
+            && in_range(self.detail_sigma, 0.0, 50.0)
+            && self.attenuation_radius <= 256
         {
             Ok(())
         } else {

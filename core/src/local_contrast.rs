@@ -12,7 +12,7 @@
 //! integral image of the squared values (`ΣI²`), which is what is implemented.
 
 use crate::color::{cielab_to_srgb, srgb_to_cielab};
-use crate::error::{Result, WfacError};
+use crate::error::{in_range, Result, WfacError};
 use crate::filters::local_mean_variance;
 use crate::image::Image;
 
@@ -40,8 +40,10 @@ impl Default for LocalContrastParams {
 impl LocalContrastParams {
     /// Reject NaN / non-positive values.
     pub fn validate(&self) -> Result<()> {
-        let pos = |v: f32| v.is_finite() && v > 0.0;
-        if self.radius > 0 && pos(self.alpha_limit) && pos(self.alpha_fallback) {
+        if (1..=256).contains(&self.radius)
+            && in_range(self.alpha_limit, 0.01, 100.0)
+            && in_range(self.alpha_fallback, 0.01, 100.0)
+        {
             Ok(())
         } else {
             Err(WfacError::InvalidParameter)

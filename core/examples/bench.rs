@@ -17,7 +17,9 @@ fn time<T>(name: &str, f: impl FnOnce() -> T) -> T {
 fn main() {
     let s = time("synthetic 512x384", || generate(512, 384, 7).unwrap());
     let plane = s.degraded.plane(0).to_vec();
-    time("gaussian blur sigma=2 (1ch)", || gaussian_blur(&plane, 512, 384, 2.0));
+    time("gaussian blur sigma=2 (1ch)", || {
+        gaussian_blur(&plane, 512, 384, 2.0)
+    });
     let cc = time("colour correction", || {
         color_correct(&s.degraded, &s.reference, &ColorTransferParams::default()).unwrap()
     });
@@ -30,12 +32,27 @@ fn main() {
 
     // Illumination solver: accuracy vs. CG tolerance (reference = very tight solve).
     let bright = cc.corrected.max_channel();
-    let tight = GlobalContrastParams { cg_tolerance: 1e-6, cg_max_iterations: 5000, ..Default::default() };
-    let reference = time("illumination tol 1e-6", || estimate_illumination(&bright, 512, 384, &tight));
+    let tight = GlobalContrastParams {
+        cg_tolerance: 1e-6,
+        cg_max_iterations: 5000,
+        ..Default::default()
+    };
+    let reference = time("illumination tol 1e-6", || {
+        estimate_illumination(&bright, 512, 384, &tight)
+    });
     for tol in [1e-4f32, 1e-3, 3e-3] {
-        let p = GlobalContrastParams { cg_tolerance: tol, ..Default::default() };
-        let t = time(&format!("illumination tol {tol:e}"), || estimate_illumination(&bright, 512, 384, &p));
-        let max_err = t.iter().zip(&reference).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let p = GlobalContrastParams {
+            cg_tolerance: tol,
+            ..Default::default()
+        };
+        let t = time(&format!("illumination tol {tol:e}"), || {
+            estimate_illumination(&bright, 512, 384, &p)
+        });
+        let max_err = t
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
         println!("    max |T - T_ref| = {max_err:.4}");
     }
 }

@@ -104,6 +104,15 @@ impl From<&WfacParams> for WfacParamsFfi {
     }
 }
 
+/// Strict C boolean: only 0 and 1 are accepted, as documented on [`WfacParamsFfi`].
+fn flag(v: i32) -> Result<bool> {
+    match v {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(WfacError::InvalidParameter),
+    }
+}
+
 fn non_negative(v: i32, max: i32) -> Result<usize> {
     if (0..=max).contains(&v) {
         Ok(v as usize)
@@ -118,10 +127,10 @@ impl TryFrom<&WfacParamsFfi> for WfacParams {
     fn try_from(f: &WfacParamsFfi) -> Result<Self> {
         let p = WfacParams {
             modules: Modules {
-                color_correction: f.use_color_correction != 0,
-                global_contrast: f.use_global_contrast != 0,
-                local_contrast: f.use_local_contrast != 0,
-                wavelet_fusion: f.use_wavelet_fusion != 0,
+                color_correction: flag(f.use_color_correction)?,
+                global_contrast: flag(f.use_global_contrast)?,
+                local_contrast: flag(f.use_local_contrast)?,
+                wavelet_fusion: flag(f.use_wavelet_fusion)?,
             },
             color: ColorTransferParams {
                 tau: f.tau,
@@ -187,23 +196,52 @@ pub struct WfacMetricsFfi {
 
 // ---------------------------------------------------------------- unsafe helpers
 
-/// Borrow an input buffer after checking it is non-null and exactly `expected` long.
+/// Reject null and misaligned pointers before anything is read through them
+/// (forming a reference or slice from a misaligned pointer is undefined behaviour).
+fn check_ptr<T>(p: *const T) -> Result<()> {
+    if p.is_null() {
+        Err(WfacError::NullPointer)
+    } else if (p as usize) % std::mem::align_of::<T>() != 0 {
+        Err(WfacError::Misaligned)
+    } else {
+        Ok(())
+    }
+}
+
+/// Borrow an input buffer after checking it is non-null, aligned and exactly `expected` long.
 ///
 /// # Safety
 /// `b.ptr` must point to `b.len` initialised floats that stay valid and unmodified for the
 /// returned lifetime.
 unsafe fn read_slice<'a>(b: WfacConstBuffer, expected: usize) -> Result<&'a [f32]> {
-    if b.ptr.is_null() {
-        return Err(WfacError::NullPointer);
-    }
+    check_ptr(b.ptr)?;
     if b.len != expected {
         return Err(WfacError::LengthMismatch);
     }
-    // SAFETY: non-null and length checked above; validity is the caller's contract.
+    // SAFETY: non-null, aligned and length checked above; validity is the caller's contract.
     Ok(unsafe { std::slice::from_raw_parts(b.ptr, b.len) })
 }
 
-/// Check an output buffer: `Ok(false)` if it is optional and null, error if the size is wrong.
+/// Copy an input buffer into an owned image. Every value must be finite (NaN/∞ would
+/// spread through the solver); finite values are clamped into [0, 1].
+///
+/// # Safety
+/// Same contract as [`read_slice`].
+unsafe fn read_image(b: WfacConstBuffer, w: usize, h: usize, c: usize) -> Result<Image> {
+    let len = image_len(w, h, c).ok_or(WfacError::InvalidSize)?;
+    // SAFETY: forwarded contract; the borrow ends when `to_vec` returns.
+    let mut data = unsafe { read_slice(b, len)? }.to_vec();
+    if data.iter().any(|v| !v.is_finite()) {
+        return Err(WfacError::InvalidParameter);
+    }
+    for v in &mut data {
+        *v = v.clamp(0.0, 1.0);
+    }
+    Image::from_planar(w, h, c, data)
+}
+
+/// Check an output buffer: `Ok(false)` if it is optional and null, error if the pointer is
+/// misaligned or the size is wrong.
 fn check_out(b: WfacBuffer, expected: usize, required: bool) -> Result<bool> {
     if b.ptr.is_null() {
         return if required {
@@ -212,6 +250,7 @@ fn check_out(b: WfacBuffer, expected: usize, required: bool) -> Result<bool> {
             Ok(false)
         };
     }
+    check_ptr(b.ptr)?;
     if b.len != expected {
         return Err(WfacError::LengthMismatch);
     }
@@ -223,7 +262,7 @@ fn check_out(b: WfacBuffer, expected: usize, required: bool) -> Result<bool> {
 /// # Safety
 /// `b.ptr` must point to `b.len` writable floats not accessed by anyone else during the call.
 unsafe fn write_slice(b: WfacBuffer, data: &[f32]) {
-    if b.ptr.is_null() || b.len != data.len() {
+    if b.ptr.is_null() || b.len != data.len() || check_ptr(b.ptr).is_err() {
         return; // unreachable after check_out; kept as a second line of defence
     }
     // SAFETY: non-null, exact length; exclusivity is the caller's contract.
@@ -265,6 +304,7 @@ pub extern "C" fn wfac_error_message(code: i32) -> *const c_char {
         WfacError::MissingReference,
         WfacError::InvalidParameter,
         WfacError::UnknownKind,
+        WfacError::Misaligned,
         WfacError::Panic,
     ];
     let msg = if code == 0 {
@@ -284,10 +324,8 @@ pub extern "C" fn wfac_error_message(code: i32) -> *const c_char {
 #[no_mangle]
 pub unsafe extern "C" fn wfac_default_params(out: *mut WfacParamsFfi) -> i32 {
     guard(|| {
-        if out.is_null() {
-            return Err(WfacError::NullPointer);
-        }
-        // SAFETY: non-null; validity is the caller's contract.
+        check_ptr(out.cast_const())?;
+        // SAFETY: non-null and aligned; validity is the caller's contract.
         unsafe { out.write(WfacParamsFfi::from(&WfacParams::default())) };
         Ok(())
     })
@@ -313,10 +351,9 @@ pub unsafe extern "C" fn wfac_enhance(
     out: *mut WfacOutputsFfi,
 ) -> i32 {
     guard(|| {
-        if params.is_null() || out.is_null() {
-            return Err(WfacError::NullPointer);
-        }
-        // SAFETY: non-null; validity is the caller's contract. Copied immediately.
+        check_ptr(params)?;
+        check_ptr(out.cast_const())?;
+        // SAFETY: non-null and aligned; validity is the caller's contract. Copied immediately.
         let params = WfacParams::try_from(unsafe { &*params })?;
         let mut o = unsafe { out.read() };
 
@@ -338,18 +375,13 @@ pub unsafe extern "C" fn wfac_enhance(
         }
 
         // Copy inputs into owned images (ends all borrows of caller memory).
-        // SAFETY: lengths checked inside read_slice; validity is the caller's contract.
-        let raw_img = Image::from_planar(w, h, 3, unsafe { read_slice(raw, len3)? }.to_vec())?;
+        // SAFETY: pointer, alignment and length checked inside read_image.
+        let raw_img = unsafe { read_image(raw, w, h, 3)? };
         let ref_img = if reference.ptr.is_null() {
             None
         } else {
-            let (rw, rh, rlen) = dims(ref_w, ref_h, 3)?;
-            Some(Image::from_planar(
-                rw,
-                rh,
-                3,
-                unsafe { read_slice(reference, rlen)? }.to_vec(),
-            )?)
+            let (rw, rh, _) = dims(ref_w, ref_h, 3)?;
+            Some(unsafe { read_image(reference, rw, rh, 3)? })
         };
 
         let r = enhance(&raw_img, ref_img.as_ref(), &params)?;
@@ -386,19 +418,12 @@ pub unsafe extern "C" fn wfac_metrics(
     out: *mut WfacMetricsFfi,
 ) -> i32 {
     guard(|| {
-        if out.is_null() {
-            return Err(WfacError::NullPointer);
-        }
-        let (w, h, len) = dims(w, h, channels as usize)?;
-        // SAFETY: length checked inside read_slice.
-        let image = Image::from_planar(
-            w,
-            h,
-            channels as usize,
-            unsafe { read_slice(img, len)? }.to_vec(),
-        )?;
+        check_ptr(out.cast_const())?;
+        let (w, h, _) = dims(w, h, channels as usize)?;
+        // SAFETY: pointer, alignment and length checked inside read_image.
+        let image = unsafe { read_image(img, w, h, channels as usize)? };
         let m = metrics::compute(&image);
-        // SAFETY: non-null; caller's contract.
+        // SAFETY: non-null and aligned; caller's contract.
         unsafe {
             out.write(WfacMetricsFfi {
                 ag: m.ag,
@@ -425,16 +450,15 @@ pub unsafe extern "C" fn wfac_quality(
     ssim: *mut f64,
 ) -> i32 {
     guard(|| {
-        if psnr.is_null() || ssim.is_null() {
-            return Err(WfacError::NullPointer);
-        }
+        check_ptr(psnr.cast_const())?;
+        check_ptr(ssim.cast_const())?;
         let c = channels as usize;
-        let (w, h, len) = dims(w, h, c)?;
-        // SAFETY: lengths checked inside read_slice.
-        let ia = Image::from_planar(w, h, c, unsafe { read_slice(a, len)? }.to_vec())?;
-        let ib = Image::from_planar(w, h, c, unsafe { read_slice(b, len)? }.to_vec())?;
+        let (w, h, _) = dims(w, h, c)?;
+        // SAFETY: pointer, alignment and length checked inside read_image.
+        let ia = unsafe { read_image(a, w, h, c)? };
+        let ib = unsafe { read_image(b, w, h, c)? };
         let (p, s) = (metrics::psnr(&ia, &ib)?, metrics::ssim(&ia, &ib)?);
-        // SAFETY: non-null; caller's contract.
+        // SAFETY: non-null and aligned; caller's contract.
         unsafe {
             psnr.write(p);
             ssim.write(s);
@@ -459,8 +483,8 @@ pub unsafe extern "C" fn wfac_baseline(
         let kind = Baseline::from_id(kind)?;
         let (w, h, len) = dims(w, h, 3)?;
         check_out(out, len, true)?;
-        // SAFETY: length checked inside read_slice.
-        let image = Image::from_planar(w, h, 3, unsafe { read_slice(img, len)? }.to_vec())?;
+        // SAFETY: pointer, alignment and length checked inside read_image.
+        let image = unsafe { read_image(img, w, h, 3)? };
         let result = baselines::run(kind, &image)?;
         // SAFETY: accepted by check_out.
         unsafe { write_slice(out, result.data()) };
@@ -564,6 +588,15 @@ mod tests {
             WfacParams::try_from(&f).err(),
             Some(WfacError::InvalidParameter)
         );
+        // Cross-check finding: booleans must be exactly 0 or 1.
+        for bad in [-1, 2, i32::MAX] {
+            let mut f = defaults();
+            f.use_wavelet_fusion = bad;
+            assert_eq!(
+                WfacParams::try_from(&f).err(),
+                Some(WfacError::InvalidParameter)
+            );
+        }
     }
 
     #[test]
@@ -719,8 +752,87 @@ mod tests {
     }
 
     #[test]
+    fn misaligned_pointers_are_rejected() {
+        // Cross-check finding: misaligned buffers/structs must be refused before any read.
+        let (w, h) = (4u32, 4u32);
+        let bytes = [0u8; 3 * 16 * 4 + 8];
+        let base = bytes.as_ptr();
+        // Pick an offset that is guaranteed not to be a multiple of 4.
+        let off = if (base as usize) % 4 == 1 { 2 } else { 1 };
+        let bad = WfacConstBuffer {
+            ptr: base.wrapping_add(off).cast::<f32>(),
+            len: 3 * 16,
+        };
+        let mut out = vec![0.0f32; 3 * 16];
+        assert_eq!(
+            unsafe { wfac_baseline(0, bad, w, h, mbuf(&mut out)) },
+            WfacError::Misaligned.code()
+        );
+        let mut m = WfacMetricsFfi::default();
+        assert_eq!(
+            unsafe { wfac_metrics(bad, w, h, 3, &mut m) },
+            WfacError::Misaligned.code()
+        );
+        let bad_struct = base.wrapping_add(off).cast::<WfacParamsFfi>().cast_mut();
+        assert_eq!(
+            unsafe { wfac_default_params(bad_struct) },
+            WfacError::Misaligned.code()
+        );
+    }
+
+    #[test]
+    fn non_finite_pixels_are_rejected() {
+        // Cross-check finding: NaN/∞ inputs must not reach the solver.
+        let (w, h) = (4u32, 4u32);
+        let mut img = vec![0.5f32; 3 * 16];
+        let mut out = vec![0.0f32; 3 * 16];
+        let mut p = defaults();
+        p.use_color_correction = 0;
+        let none = WfacConstBuffer {
+            ptr: std::ptr::null(),
+            len: 0,
+        };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            img[5] = bad;
+            let mut o = outputs(mbuf(&mut out));
+            assert_eq!(
+                unsafe { wfac_enhance(cbuf(&img), w, h, none, 0, 0, &p, &mut o) },
+                WfacError::InvalidParameter.code()
+            );
+        }
+        // Finite values outside [0, 1] are clamped, not rejected.
+        img[5] = 7.0;
+        let mut o = outputs(mbuf(&mut out));
+        assert_eq!(
+            unsafe { wfac_enhance(cbuf(&img), w, h, none, 0, 0, &p, &mut o) },
+            0
+        );
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn extreme_parameters_are_rejected() {
+        // Cross-check finding: lambda = f32::MAX used to overflow to ∞ and produce NaN weights.
+        for set in [
+            |p: &mut WfacParamsFfi| p.lambda = f32::MAX,
+            |p: &mut WfacParamsFfi| p.lambda = 1e6,
+            |p: &mut WfacParamsFfi| p.epsilon = 1e-30,
+            |p: &mut WfacParamsFfi| p.gamma = 1e9,
+            |p: &mut WfacParamsFfi| p.cg_tolerance = 0.0,
+            |p: &mut WfacParamsFfi| p.alpha_limit = f32::INFINITY,
+        ] {
+            let mut f = defaults();
+            set(&mut f);
+            assert_eq!(
+                WfacParams::try_from(&f).err(),
+                Some(WfacError::InvalidParameter)
+            );
+        }
+    }
+
+    #[test]
     fn error_messages_are_nul_terminated() {
-        for code in [0, 1, 2, 3, 4, 5, 6, 7, 99, 12345] {
+        for code in [0, 1, 2, 3, 4, 5, 6, 7, 8, 99, 12345] {
             let p = wfac_error_message(code);
             let s = unsafe { std::ffi::CStr::from_ptr(p) };
             assert!(!s.to_bytes().is_empty());
