@@ -1,0 +1,12 @@
+# 統一換行字元：文字檔在 repo 裡存成 LF，Windows 取出時轉成 CRLF
+* text=auto
+
+*.cs     text eol=crlf
+*.csproj text eol=crlf
+*.slnx   text eol=crlf
+*.resx   text eol=crlf
+*.md     text
+
+*.png binary
+*.bmp binary
+*.dll binary

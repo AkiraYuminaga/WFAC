@@ -1,0 +1,43 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- iImage_x64.dll 與 wfac_core.dll 都是 64 位元，程式必須以 x64 執行 -->
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+
+  <!-- Rust 核心 (core/)
+       每次建置先執行 cargo build (release 設定)，再把 wfac_core.dll 複製到輸出資料夾。
+       Rust 一律用 release 編譯：debug 版的影像運算慢太多。
+       設定 SkipRustBuild=true 可略過（例如只想改介面時）。 -->
+  <PropertyGroup>
+    <RustCoreDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\core'))</RustCoreDir>
+    <RustDll>$(RustCoreDir)\target\release\wfac_core.dll</RustDll>
+    <CargoExe Condition="Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin\cargo.exe</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == ''">cargo</CargoExe>
+  </PropertyGroup>
+
+  <Target Name="BuildRustCore" BeforeTargets="BeforeBuild"
+          Condition="'$(SkipRustBuild)' != 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(CargoExe)&quot; build --release --manifest-path &quot;$(RustCoreDir)\Cargo.toml&quot;" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="CargoExitCode" />
+    </Exec>
+    <Error Condition="'$(CargoExitCode)' != '0'"
+           Text="Rust 核心 (core/) 編譯失敗。若上方訊息提到 link.exe，請在 Visual Studio Installer 加裝「使用 C++ 的桌面開發」；若找不到 cargo，請安裝 Rust (https://rustup.rs)。" />
+  </Target>
+
+  <Target Name="CopyRustCore" AfterTargets="Build" Condition="Exists('$(RustDll)')">
+    <Copy SourceFiles="$(RustDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <ItemGroup>
+    <None Update="iImage_x64.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

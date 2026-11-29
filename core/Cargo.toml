@@ -1,0 +1,30 @@
+[package]
+name = "wfac_core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "WFAC underwater image enhancement core (wavelet decomposition fusion of advantage contrast)"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib: wfac_core.dll for the C# front end; rlib: lets unit tests and Kani use the crate directly.
+crate-type = ["cdylib", "rlib"]
+
+# No external dependencies on purpose: the whole core is auditable in this crate.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# Keep unwinding so the FFI layer can catch panics instead of aborting the host process.
+panic = "unwind"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

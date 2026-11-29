@@ -1,0 +1,61 @@
+# Verification of the Rust core (core/). Runs on every push and pull request.
+#
+#   check  — rustfmt, clippy (warnings are errors), unit tests in debug (overflow checks on)
+#            and release mode, plus the minimum supported Rust version.
+#   miri   — runs the FFI tests under Miri, which detects undefined behaviour in the
+#            `unsafe` boundary code (out-of-bounds, aliasing violations, use-after-free).
+#   kani   — bounded model checking: proves the harnesses in core/src/verification.rs
+#            for all inputs in range, not just test samples.
+#
+# The C# front end is not built here because the course-provided iImage files are not
+# part of the repository.
+
+name: verify
+
+on:
+  push:
+  pull_request:
+
+defaults:
+  run:
+    working-directory: core
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo test --release
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.75
+      - run: cargo test --release
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - run: cargo miri test --lib ffi::
+
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          working-directory: core
