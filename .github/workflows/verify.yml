@@ -50,7 +50,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-      - run: cargo miri test --lib ffi::
+      - run: "cargo miri test --lib ffi::"
 
   kani:
     runs-on: ubuntu-latest
