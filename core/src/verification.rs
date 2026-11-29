@@ -54,16 +54,20 @@ fn abs_max_select_picks_larger_magnitude() {
     kani::assume(a.is_finite() && b.is_finite());
     let s = abs_max_select(a, b);
     assert!(s == a || s == b);
-    assert!(s.abs() >= a.abs().min(b.abs()));
-    assert!(s.abs() >= a.abs() || s.abs() >= b.abs());
+    // The selected value has the larger magnitude of the two (not just one of them).
+    assert!(s.abs() >= a.abs() && s.abs() >= b.abs());
 }
 
-/// The local-contrast gain is finite and never exceeds max(limit, fallback).
+/// The local-contrast gain is finite and never exceeds max(limit, fallback), for every
+/// limit/fallback pair the parameter validator accepts.
 #[kani::proof]
 fn adaptive_gain_is_bounded() {
     let (sg, sl): (f32, f32) = (kani::any(), kani::any());
+    let (limit, fallback): (f32, f32) = (kani::any(), kani::any());
     kani::assume(sg.is_finite() && sl.is_finite() && sg >= 0.0 && sl >= 0.0);
-    let g = adaptive_gain(sg, sl, 2.5, 2.2);
+    // Same ranges as LocalContrastParams::validate.
+    kani::assume(limit >= 0.01 && limit <= 100.0 && fallback >= 0.01 && fallback <= 100.0);
+    let g = adaptive_gain(sg, sl, limit, fallback);
     assert!(g.is_finite());
-    assert!(g >= 0.0 && g <= 2.5);
+    assert!(g >= 0.0 && g <= limit.max(fallback));
 }

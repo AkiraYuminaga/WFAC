@@ -821,6 +821,7 @@ mod tests {
             |p: &mut WfacParamsFfi| p.gamma = 1e9,
             |p: &mut WfacParamsFfi| p.cg_tolerance = 0.0,
             |p: &mut WfacParamsFfi| p.alpha_limit = f32::INFINITY,
+            |p: &mut WfacParamsFfi| p.irls_iterations = 0,
         ] {
             let mut f = defaults();
             set(&mut f);

@@ -30,7 +30,7 @@ pub struct GlobalContrastParams {
     pub sigma: f32,
     /// ε of Eq. 9.
     pub epsilon: f32,
-    /// Outer re-weighting iterations.
+    /// Outer re-weighting iterations (1–20).
     pub irls_iterations: usize,
     /// Maximum conjugate-gradient iterations per solve.
     pub cg_max_iterations: usize,
@@ -64,7 +64,7 @@ impl GlobalContrastParams {
             && in_range(self.sigma, 0.0, 50.0)
             && in_range(self.epsilon, 1e-4, 1.0)
             && in_range(self.cg_tolerance, 1e-8, 1.0)
-            && self.irls_iterations <= 20
+            && (1..=20).contains(&self.irls_iterations)
             && self.cg_max_iterations <= 10_000
         {
             Ok(())
@@ -218,7 +218,7 @@ pub fn estimate_illumination(
     let my: Vec<f32> = sy.iter().map(|&g| 1.0 / (g.abs() + p.epsilon)).collect();
 
     let mut t = bright.to_vec();
-    for _ in 0..p.irls_iterations.max(1) {
+    for _ in 0..p.irls_iterations {
         let (tx, ty) = forward_gradients(&t, w, h);
         let wx = mx
             .iter()
