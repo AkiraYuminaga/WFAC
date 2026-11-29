@@ -222,7 +222,16 @@ pub fn subband_mosaic(src: &[f32], w: usize, h: usize, levels: usize) -> Vec<f32
         cw = hw;
         ch = hh;
     }
-    crop(&mosaic, pw, w, h)
+    // Resample the padded mosaic to w × h (nearest neighbour) instead of cropping it:
+    // cropping would cut off the finest detail bands, which sit at the right/bottom edge.
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        let sy = y * ph / h;
+        for x in 0..w {
+            out[y * w + x] = mosaic[sy * pw + x * pw / w];
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -294,6 +303,20 @@ mod tests {
         let out = fuse_planes(&a, &b, w, h, 1, LowFrequencyRule::Average);
         let row = 3 * w;
         assert!(out[row + 7] - out[row + 6] > 0.55);
+    }
+
+    #[test]
+    fn mosaic_keeps_finest_bands_when_padded() {
+        // Cross-check finding (agy): 8×8 with 4 levels pads to 16×16; cropping used to drop
+        // every finest-level band. A checkerboard has detail only at the finest level.
+        let (w, h) = (8, 8);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i % w + i / w) % 2) as f32).collect();
+        let m = subband_mosaic(&src, w, h, 4);
+        let strongest = m.iter().map(|v| (v - 0.5).abs()).fold(0.0f32, f32::max);
+        assert!(
+            strongest > 0.4,
+            "finest detail missing (max |m-0.5| = {strongest})"
+        );
     }
 
     #[test]

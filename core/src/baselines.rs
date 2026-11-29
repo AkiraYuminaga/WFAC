@@ -91,13 +91,25 @@ fn cdf_lut(hist: &[u32; 256], total: u32) -> [u8; 256] {
     lut
 }
 
-/// Global histogram equalisation of an 8-bit plane.
+/// Global histogram equalisation of an 8-bit plane, standard form
+/// `round((cdf(v) − cdf_min) / (N − cdf_min) · 255)`.
 pub fn equalize(src: &[u8]) -> Vec<u8> {
     let mut hist = [0u32; 256];
     for &v in src {
         hist[usize::from(v)] += 1;
     }
-    let lut = cdf_lut(&hist, src.len() as u32);
+    let total = src.len() as u64;
+    let cdf_min = u64::from(hist.iter().copied().find(|&c| c > 0).unwrap_or(0));
+    if total <= cdf_min {
+        return src.to_vec(); // a single grey level: nothing to equalise
+    }
+    let mut lut = [0u8; 256];
+    let mut acc = 0u64;
+    for (k, &c) in hist.iter().enumerate() {
+        acc += u64::from(c);
+        let num = acc.saturating_sub(cdf_min) * 255;
+        lut[k] = ((num + (total - cdf_min) / 2) / (total - cdf_min)).min(255) as u8;
+    }
     src.iter().map(|&v| lut[usize::from(v)]).collect()
 }
 
@@ -126,9 +138,14 @@ pub fn clahe(src: &[u8], w: usize, h: usize, tiles: usize, clip: f32) -> Vec<u8>
                     *b = limit;
                 }
             }
+            // Redistribute the clipped excess uniformly: `each` to every bin, then the
+            // remainder spread at an even stride over the whole range (not packed at bin 0).
             let (each, rest) = (excess / 256, (excess % 256) as usize);
-            for (k, b) in hist.iter_mut().enumerate() {
-                *b += each + u32::from(k < rest);
+            for b in hist.iter_mut() {
+                *b += each;
+            }
+            for m in 0..rest {
+                hist[(m * 256 + 128) / rest] += 1;
             }
             luts[j * tx + i] = cdf_lut(&hist, count);
         }
@@ -185,6 +202,27 @@ mod tests {
         let src: Vec<u8> = (0..30 * 20).map(|i| (i % 50) as u8 + 80).collect();
         assert_eq!(clahe(&src, 30, 20, 8, 2.0).len(), 600);
         assert_eq!(clahe(&[7, 9, 11], 3, 1, 8, 2.0).len(), 3);
+    }
+
+    #[test]
+    fn equalize_uses_cdf_min() {
+        // Cross-check finding (agy): black must stay black, two levels must span 0..255.
+        assert_eq!(equalize(&[0, 0, 0, 0]), vec![0, 0, 0, 0]);
+        assert_eq!(equalize(&[0, 0, 255, 255]), vec![0, 0, 255, 255]);
+        assert_eq!(equalize(&[10, 10, 20, 20]), vec![0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn clahe_spreads_clipped_excess() {
+        // Cross-check finding (agy): a flat dark image used to be mapped to pure white
+        // because the clipped excess was packed into the lowest bins.
+        let src = vec![64u8; 64 * 64];
+        let out = clahe(&src, 64, 64, 8, 2.0);
+        assert!(
+            out.iter().all(|&v| v < 128),
+            "max {}",
+            out.iter().max().unwrap()
+        );
     }
 
     #[test]

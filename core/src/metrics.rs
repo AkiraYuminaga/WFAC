@@ -97,11 +97,8 @@ pub fn psnr(a: &Image, b: &Image) -> Result<f64> {
         .map(|(&x, &y)| f64::from(clamp01(x) - clamp01(y)).powi(2))
         .sum::<f64>()
         / a.data().len() as f64;
-    Ok(if mse <= 1e-12 {
-        100.0
-    } else {
-        10.0 * (1.0 / mse).log10()
-    })
+    // Cap at 100 dB continuously (mse floor 1e-10), so PSNR never drops as images get closer.
+    Ok(10.0 * (1.0 / mse.max(1e-10)).log10())
 }
 
 /// Mean SSIM over channels (Wang et al. 2004, Gaussian window σ = 1.5).
@@ -176,6 +173,19 @@ mod tests {
         let a = Image::from_planar(4, 4, 1, vec![0.5; 16]).unwrap();
         let b = Image::from_planar(4, 4, 1, vec![0.6; 16]).unwrap();
         assert!((psnr(&a, &b).unwrap() - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn psnr_is_monotonic_near_identity() {
+        // Cross-check finding (agy): PSNR used to jump from ~114 dB down to 100 dB.
+        let a = Image::from_planar(4, 4, 1, vec![0.5; 16]).unwrap();
+        let mut last = 0.0;
+        for d in [1e-2f32, 1e-3, 1e-4, 2e-6, 1e-6, 0.0] {
+            let b = Image::from_planar(4, 4, 1, vec![0.5 + d; 16]).unwrap();
+            let p = psnr(&a, &b).unwrap();
+            assert!(p >= last && p <= 100.0 + 1e-9, "d={d}: {p} after {last}");
+            last = p;
+        }
     }
 
     #[test]
