@@ -17,3 +17,6 @@ iVisionErr.cs
 
 # 資料集（UIEB 等禁止再散布，只放本機）
 data/
+raw-890/
+reference-890/
+challenging-60/

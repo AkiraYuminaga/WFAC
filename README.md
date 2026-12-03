@@ -46,6 +46,7 @@
 - **評估指標**：論文使用的 AG、EI、IE；合成資料另外計算 PSNR、SSIM
 - **合成測試資料**：依水下成像模型產生，附清晰原圖與參考影像
 - **命令列自我測試**：不開視窗，自動跑完整實驗並輸出圖片和報告
+- **批次評估**：一次評估整個資料夾，已用於 UIEB 890 張與 C60
 
 ![使用者介面](docs/ui_screenshot.png)
 
@@ -103,6 +104,28 @@ C# WinForms 介面 (src/WFAC)  ──DllImport──►  Rust 核心 wfac_core.d
 - 四張照片的 AG、EI 都是 WFAC 最高，也只有 WFAC 把藍綠色偏大致去掉。
 - 也看得到方法的限制：水面強光在色彩校正後會變粉紅，部分照片整體偏黃綠。原因是色彩轉移用整張圖的統計值對齊參考影像，分析見[規格書 9.5 節](docs/規格書.md#95-真實水下影像)。
 
+### UIEB 資料集與論文對照
+
+在論文使用的 [UIEB](https://li-chongyi.github.io/proj_benchmark.html) 資料集上，評估全部 890 張與 Challenging 60 張。WFAC 不需要訓練，論文也沒有切分資料集，所以不分訓練集、測試集。色彩轉移固定使用同一張外部參考影像，不使用 UIEB 的參考圖。UIEB 禁止再散布，repo 不包含其影像。
+
+| UIEB 890 張 | AG↑ | IE↑ | EI↑ | PSNR↑ | SSIM↑ |
+|---|---:|---:|---:|---:|---:|
+| 論文 WFAC（Table II） | 14.362 | 7.705 | 132.903 | — | — |
+| **本實作 WFAC** | 20.114 | 7.281 | 144.879 | 14.95 | 0.5985 |
+| 本實作 CLAHE | 10.242 | 7.155 | 78.528 | 17.53 | 0.8184 |
+| 輸入（未處理） | 5.525 | 6.786 | 42.317 | 17.36 | 0.7728 |
+
+**重現了：**
+- AG、EI、IE 都是完整模型最高，和論文的消融實驗（Table IV）一致。
+- 在 AG、EI 上，拿掉 CTCC、LCIE、WDIF 後剩下的比例和論文只差 2–5 個百分點。例如拿掉 CTCC 後，AG 論文剩 42%、本實作剩 45%。
+
+**沒有重現：**
+- 本實作的局部對比比論文強很多：拿掉全域對比後 AG 仍有 98%，論文只剩 64%。
+- 因此 AG 比論文高 40%，畫面也常過度增強。
+- PSNR、SSIM 低於未處理的輸入，主因是用固定參考影像做全域色彩轉移。
+
+最可能的原因是論文沒有公開局部對比的參數。完整分析見[規格書 9.6–9.7 節](docs/規格書.md#97-與論文結果的比較)。
+
 ## 建置與執行
 
 ### 環境需求
@@ -135,6 +158,17 @@ WFAC.exe --selftest <輸出資料夾> [水下影像 參考影像]
 ```
 
 `WFAC.exe` 在 `src/WFAC/bin/<Debug 或 Release>/net10.0-windows/` 底下。
+
+### 批次評估（UIEB）
+
+先從 [UIEB 官方頁面](https://li-chongyi.github.io/proj_benchmark.html)下載資料集，放在 repo 根目錄的 `raw-890/`、`reference-890/`、`challenging-60/`。這些資料夾已列在 `.gitignore`，不會被上傳。接著執行：
+
+```powershell
+WFAC.exe --batch data\uieb_results\raw890 raw-890 docs\results\real\reference.jpg reference-890
+WFAC.exe --batch data\uieb_results\c60 challenging-60 docs\results\real\reference.jpg
+```
+
+結果是 `per_image.csv` 和 `summary.txt`，說明見[規格書 10.4 節](docs/規格書.md#104-自我測試模式)。
 
 ### 只驗證 Rust 核心
 
