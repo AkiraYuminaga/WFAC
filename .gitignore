@@ -14,3 +14,6 @@ iImage_x64.cs
 iType.cs
 iVision_x64.cs
 iVisionErr.cs
+
+# 資料集（UIEB 等禁止再散布，只放本機）
+data/
